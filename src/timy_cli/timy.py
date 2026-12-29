@@ -1,5 +1,6 @@
 
 import math
+import shutil
 import time
 import sys
 import argparse
@@ -41,6 +42,9 @@ parser.add_argument('-s', '--stopwatch', action='store_true', help='Interactive 
 parser.add_argument('-c', '--countdown', metavar='M', action='append', type=int, nargs='?', const=60, help='Countdown timer for [M] minutes (default 60)')
 
 parser.add_argument('-m', '--multiple', action='store_true', help='Show multiple timezones (defined in settings.json)')
+
+parser.add_argument('--size', type=str.upper, choices=('S', 'M', 'L'),
+                    help='Clock size (default: L for one clock, S with --multiple).')
 
 parser.add_argument('-z', '--zone', action='store_true', help='Configure timezone settings interactively')
 
@@ -367,19 +371,39 @@ class SmallClock:
 
 
 class MultipleClockRenderer:
-    def __init__(self, zone_names, stretch_x=False, padding=4):
+    def __init__(self, zone_names, stretch_x=False, padding=4, size=None):
         self.zone_names = [zone for zone in zone_names if zone is not None][:4]
         if not self.zone_names:
             self.zone_names = ['local']
         self.padding_string = ' ' * padding
-        self.clocks = [SmallClock(zone_name=zone, stretch_x=stretch_x) for zone in self.zone_names]
+        self.size = size
+        if size in ('M', 'L'):
+            height = 17 if size == 'M' else 25
+            self.clocks = [AnalogClock(height=height, zone_name=zone, stretch_x=stretch_x)
+                           for zone in self.zone_names]
+        else:
+            self.clocks = [SmallClock(zone_name=zone, stretch_x=stretch_x) for zone in self.zone_names]
 
     def render_once(self):
-        rendered_clocks = [clock.draw() for clock in self.clocks]
+        per_row = len(self.clocks)
+        if self.size is not None:
+            columns = shutil.get_terminal_size().columns
+            gap = len(self.padding_string)
+            per_row = max(1, (columns + gap) // (self.clocks[0].width + gap))
+        return '\n\n'.join(self.render_row(self.clocks[i:i + per_row])
+                           for i in range(0, len(self.clocks), per_row))
+
+    def render_row(self, clocks):
+        rendered_clocks = [clock.draw() for clock in clocks]
         clock_lines = [rendered.splitlines() for rendered, _ in rendered_clocks]
         widths = [len(lines[0]) for lines in clock_lines]
 
-        top_labels = [zone_label(zone)[:width].center(width) for zone, width in zip(self.zone_names, widths)]
+        top_labels = []
+        for clock, width in zip(clocks, widths):
+            label = zone_label(clock.zone_name)
+            if self.size is not None and len(label) > width:
+                label = label.rsplit('/', 1)[-1]
+            top_labels.append(label[:width].center(width))
         bottom_labels = [time_str.center(width) for (_, time_str), width in zip(rendered_clocks, widths)]
 
         composed = [self.padding_string.join(top_labels)]
@@ -408,20 +432,15 @@ def cli():
         configure_zones()
     elif args.countdown is not None:
         countdownTimer(args.countdown[0])
-    elif args.multiple:
-        settings = load_or_create_settings()
-        zones = [settings.get(key) for key in [
-            'TimeZone1',
-            'TimeZone2',
-            'TimeZone3',
-            'TimeZone4',
-        ] if settings.get(key) is not None][:4]
-        stretch_x = settings.get('stretch_x', True)
-        renderer = MultipleClockRenderer(zones, stretch_x=stretch_x)
-        renderer.render(args._refresh)
     else:
         settings = load_or_create_settings()
         stretch_x = settings.get('stretch_x', True)
-        main_zone = settings.get('MainZone', 'local')
-        clock = AnalogClock(stretch_x=stretch_x, zone_name=main_zone)
-        clock.render(args._refresh)
+        if args.multiple:
+            zones = [settings.get(f'TimeZone{i}') for i in range(1, 5)]
+        else:
+            zones = [settings.get('MainZone', 'local')]
+        if args.multiple or args.size:
+            renderer = MultipleClockRenderer(zones, stretch_x=stretch_x, size=args.size)
+        else:
+            renderer = AnalogClock(stretch_x=stretch_x, zone_name=zones[0])
+        renderer.render(args._refresh)
